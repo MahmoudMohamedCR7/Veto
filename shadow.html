@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="ar" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#06070a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>الظل</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: #06070a; overflow: hidden;
+    touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+  }
+  #wrap { position: fixed; inset: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #pad { position: absolute; inset: 0; pointer-events: none; }
+  .btn {
+    position: absolute; pointer-events: auto;
+    border-radius: 50%;
+    border: 1px solid rgba(150,170,190,0.16);
+    background: radial-gradient(circle at 50% 40%, rgba(140,160,180,0.10), rgba(120,140,160,0.03) 70%);
+    box-sizing: border-box;
+    display: flex; align-items: center; justify-content: center;
+    transition: background 90ms linear, border-color 90ms linear;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .btn.on {
+    background: radial-gradient(circle at 50% 40%, rgba(190,210,230,0.26), rgba(140,160,180,0.08) 70%);
+    border-color: rgba(200,220,240,0.34);
+  }
+  .btn .g { display: block; opacity: 0.5; }
+  .btn.on .g { opacity: 0.85; }
+  .tri { width: 0; height: 0; border-style: solid; }
+  .tri.r { border-width: 11px 0 11px 17px; border-color: transparent transparent transparent #cfd8e2; }
+  .tri.l { border-width: 11px 17px 11px 0; border-color: transparent #cfd8e2 transparent transparent; }
+  .tri.u { border-width: 0 11px 17px 11px; border-color: transparent transparent #cfd8e2 transparent; }
+  .dot { width: 15px; height: 15px; border-radius: 50%; border: 2px solid #cfd8e2; }
+
+  #bLeft  { left: 4.5%;  bottom: 5.2%; width: 20vw; height: 20vw; max-width: 96px; max-height: 96px; min-width: 62px; min-height: 62px; }
+  #bRight { left: 28%;   bottom: 5.2%; width: 20vw; height: 20vw; max-width: 96px; max-height: 96px; min-width: 62px; min-height: 62px; }
+  #bJump  { right: 4.5%; bottom: 5.2%; width: 22vw; height: 22vw; max-width: 106px; max-height: 106px; min-width: 70px; min-height: 70px; }
+  #bGrab  { right: 29%;  bottom: 12%;  width: 17vw; height: 17vw; max-width: 82px; max-height: 82px; min-width: 56px; min-height: 56px; }
+  @media (orientation: landscape) {
+    #bLeft  { left: 2.5%;  bottom: 6%; width: 13vh; height: 13vh; }
+    #bRight { left: 16%;   bottom: 6%; width: 13vh; height: 13vh; }
+    #bJump  { right: 2.5%; bottom: 6%; width: 15vh; height: 15vh; }
+    #bGrab  { right: 17%;  bottom: 6%; width: 12vh; height: 12vh; }
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="pad">
+    <div class="btn" id="bLeft"><span class="g tri l"></span></div>
+    <div class="btn" id="bRight"><span class="g tri r"></span></div>
+    <div class="btn" id="bJump"><span class="g tri u"></span></div>
+    <div class="btn" id="bGrab"><span class="g dot"></span></div>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------- constants
+  var ROOM_W = 640, ROOM_H = 448;
+  var G = 1800, JUMP_V = 560, SPEED = 150;
+  var ACC = 1900, AIR_ACC = 2600, MAX_FALL = 900;
+  var PW = 22, PH = 34, CS = 40, PUSH_SPEED = 74;
+  var STEP = 1 / 120;
+
+  // ------------------------------------------------------------------- rooms
+  // solids: static blocks. crates: pushable boxes. spikes/pistons: deadly.
+  // lever -> gate id. exit: walk into it to finish the room.
+  var ROOMS = [
+    {
+      name: 'الحفرة',
+      solids: [
+        { x: 0, y: 384, w: 240, h: 64 },
+        { x: 352, y: 384, w: 288, h: 64 },
+        { x: 240, y: 432, w: 112, h: 16 },
+        { x: 0, y: 0, w: 8, h: 384 },
+        { x: 632, y: 0, w: 8, h: 448 },
+        { x: 552, y: 0, w: 8, h: 64 }
+      ],
+      spikes: [{ x: 240, y: 424, w: 112, h: 8 }],
+      crates: [{ x: 100, y: 344 }],
+      levers: [], gates: [], pistons: [], checkpoints: [],
+      spawn: { x: 40, y: 350 },
+      exit: { x: 596, y: 320, w: 36, h: 64 }
+    },
+    {
+      name: 'الصندوقان',
+      solids: [
+        { x: 0, y: 384, w: 240, h: 64 },
+        { x: 296, y: 384, w: 204, h: 64 },
+        { x: 240, y: 432, w: 56, h: 16 },
+        { x: 500, y: 392, w: 40, h: 56 },
+        { x: 540, y: 384, w: 100, h: 64 },
+        { x: 0, y: 0, w: 8, h: 384 },
+        { x: 632, y: 0, w: 8, h: 448 },
+        { x: 360, y: 344, w: 40, h: 40 },
+        { x: 400, y: 304, w: 100, h: 80 },
+        { x: 400, y: 288, w: 12, h: 16 },
+        { x: 590, y: 236, w: 50, h: 212 }
+      ],
+      spikes: [{ x: 240, y: 424, w: 56, h: 8 }],
+      crates: [{ x: 440, y: 264 }, { x: 500, y: 352 }],
+      levers: [], gates: [], pistons: [],
+      checkpoints: [{ x: 200, y: 330, w: 18, h: 54 }],
+      spawn: { x: 40, y: 350 },
+      exit: { x: 600, y: 172, w: 36, h: 64 }
+    },
+    {
+      name: 'الرافعة',
+      solids: [
+        { x: 0, y: 384, w: 640, h: 64 },
+        { x: 0, y: 0, w: 8, h: 384 },
+        { x: 632, y: 0, w: 8, h: 448 },
+        { x: 472, y: 0, w: 20, h: 240 }
+      ],
+      spikes: [{ x: 516, y: 376, w: 36, h: 8 }],
+      crates: [{ x: 120, y: 344 }],
+      levers: [{ x: 418, y: 256, w: 18, h: 50, gate: 0, on: false }],
+      gates: [{ x: 472, y: 240, w: 20, h: 144, open: 0, openT: 0 }],
+      pistons: [], checkpoints: [],
+      spawn: { x: 40, y: 350 },
+      exit: { x: 596, y: 320, w: 36, h: 64 }
+    },
+    {
+      name: 'المكبس',
+      solids: [
+        { x: 0, y: 384, w: 640, h: 64 },
+        { x: 0, y: 0, w: 8, h: 384 },
+        { x: 632, y: 0, w: 8, h: 448 },
+        { x: 276, y: 0, w: 184, h: 196 }
+      ],
+      spikes: [],
+      crates: [],
+      levers: [], gates: [],
+      pistons: [{ x: 340, y: 196, w: 56, h: 124, upY: 196, downY: 260, period: 2600, phase: 0 }],
+      checkpoints: [{ x: 250, y: 330, w: 18, h: 54 }],
+      spawn: { x: 40, y: 350 },
+      exit: { x: 596, y: 320, w: 36, h: 64 }
+    }
+  ];
+
+  // ------------------------------------------------------------------ canvas
+  var cv = document.getElementById('c');
+  var ctx = cv.getContext('2d');
+  var cssW = 0, cssH = 0, dpr = 1, scale = 1, viewW = ROOM_W, viewH = ROOM_H;
+  var bgCanvas = null, vignette = null, grain = null;
+
+  function buildGrain() {
+    var g = document.createElement('canvas');
+    g.width = 128; g.height = 128;
+    var gc = g.getContext('2d');
+    var img = gc.createImageData(128, 128);
+    for (var i = 0; i < img.data.length; i += 4) {
+      var v = 110 + Math.random() * 90;
+      img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v;
+      img.data[i + 3] = 255;
+    }
+    gc.putImageData(img, 0, 0);
+    return g;
+  }
+  grain = buildGrain();
+
+  function resize() {
+    cssW = window.innerWidth;
+    cssH = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = Math.round(cssW * dpr);
+    cv.height = Math.round(cssH * dpr);
+    // scale: prefer ~10.5 tiles of width on narrow screens, whole room on wide ones
+    scale = Math.min(cssW / 336, cssH / ROOM_H);
+    viewW = cssW / scale;
+    viewH = cssH / scale;
+    buildBackdrop();
+  }
+
+  function buildBackdrop() {
+    var w = Math.max(2, Math.round(cssW)), h = Math.max(2, Math.round(cssH));
+    bgCanvas = document.createElement('canvas');
+    bgCanvas.width = w; bgCanvas.height = h;
+    var b = bgCanvas.getContext('2d');
+    var g = b.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#0c1218');
+    g.addColorStop(0.42, '#10171f');
+    g.addColorStop(0.7, '#121a22');
+    g.addColorStop(1, '#080b10');
+    b.fillStyle = g; b.fillRect(0, 0, w, h);
+
+    // faint far light pool
+    var lg = b.createRadialGradient(w * 0.5, h * 0.42, 0, w * 0.5, h * 0.42, Math.max(w, h) * 0.7);
+    lg.addColorStop(0, 'rgba(130,158,186,0.16)');
+    lg.addColorStop(0.55, 'rgba(96,118,144,0.06)');
+    lg.addColorStop(1, 'rgba(0,0,0,0)');
+    b.fillStyle = lg; b.fillRect(0, 0, w, h);
+
+    vignette = document.createElement('canvas');
+    vignette.width = w; vignette.height = h;
+    var v = vignette.getContext('2d');
+    var vg = v.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.18, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(0.6, 'rgba(0,0,0,0.34)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.88)');
+    v.fillStyle = vg; v.fillRect(0, 0, w, h);
+  }
+
+  // ------------------------------------------------------------------ state
+  var room = null, roomIdx = 0;
+  var player = null, crates = [], gates = [], levers = [], pistons = [], checkpoints = [];
+  var respawn = { x: 0, y: 0 };
+  var camX = 0, camTargetX = 0;
+  var time = 0, deaths = 0, roomDeaths = 0;
+  var dead = 0, deadT = 0;
+  var transitioning = 0, transT = 0;
+  var ending = false, endT = 0, won = false;
+  var started = 0;
+
+  function cloneRoom(i) {
+    var src = ROOMS[i];
+    room = src;
+    crates = src.crates.map(function (c) { return { x: c.x, y: c.y, w: CS, h: CS, vy: 0, ox: c.x, oy: c.y }; });
+    gates = src.gates.map(function (g) { return { x: g.x, y: g.y, w: g.w, h: g.h, open: 0, openT: 0 }; });
+    levers = src.levers.map(function (l) { return { x: l.x, y: l.y, w: l.w, h: l.h, gate: l.gate, on: false, glow: 0 }; });
+    pistons = src.pistons.map(function (p) { return { x: p.x, y: p.y, w: p.w, h: p.h, upY: p.upY, downY: p.downY, period: p.period, phase: p.phase || 0 }; });
+    checkpoints = src.checkpoints.map(function (c) { return { x: c.x, y: c.y, w: c.w, h: c.h, lit: false }; });
+    respawn = { x: src.spawn.x, y: src.spawn.y };
+  }
+
+  function loadRoom(i) {
+    roomIdx = i;
+    cloneRoom(i);
+    player = { x: room.spawn.x, y: room.spawn.y, w: PW, h: PH, vx: 0, vy: 0, onGround: false, coyote: 0, jumpBuf: 0, face: 1, prevBottom: 0 };
+    camX = clampCam(player.x + PW / 2 - viewW / 2);
+    camTargetX = camX;
+    dead = 0; deadT = 0; roomDeaths = 0;
+  }
+
+  function clampCam(x) {
+    if (viewW >= ROOM_W) return (ROOM_W - viewW) / 2;
+    return Math.max(0, Math.min(ROOM_W - viewW, x));
+  }
+
+  // ------------------------------------------------------------------ input
+  var keys = { left: false, right: false, jump: false, grab: false };
+  var jumpEdge = false, grabEdge = false;
+
+  function setKey(name, down) {
+    if (name === 'jump' && down && !keys.jump) jumpEdge = true;
+    if (name === 'grab' && down && !keys.grab) grabEdge = true;
+    keys[name] = down;
+  }
+
+  var KEYMAP = {
+    ArrowLeft: 'left', a: 'left', A: 'left',
+    ArrowRight: 'right', d: 'right', D: 'right',
+    ArrowUp: 'jump', w: 'jump', W: 'jump', ' ': 'jump', Spacebar: 'jump',
+    Shift: 'grab', e: 'grab', E: 'grab', x: 'grab', X: 'grab', j: 'grab', J: 'grab'
+  };
+
+  window.addEventListener('keydown', function (e) {
+    var n = KEYMAP[e.key];
+    if (n) { setKey(n, true); e.preventDefault(); }
+    if (e.key === 'r' || e.key === 'R') { if (ending || won) restart(); }
+    if (ending && (e.key === 'Enter' || e.key === ' ')) restart();
+  }, { passive: false });
+  window.addEventListener('keyup', function (e) {
+    var n = KEYMAP[e.key];
+    if (n) { setKey(n, false); e.preventDefault(); }
+  }, { passive: false });
+  window.addEventListener('blur', function () {
+    keys.left = keys.right = keys.jump = keys.grab = false;
+  });
+
+  // touch / pointer buttons
+  function bindBtn(id, name) {
+    var el = document.getElementById(id);
+    var active = {};
+    function down(e) {
+      active[e.pointerId] = true;
+      el.classList.add('on');
+      setKey(name, true);
+      if (el.setPointerCapture) { try { el.setPointerCapture(e.pointerId); } catch (err) {} }
+      e.preventDefault();
+    }
+    function up(e) {
+      delete active[e.pointerId];
+      if (Object.keys(active).length === 0) {
+        el.classList.remove('on');
+        setKey(name, false);
+      }
+      e.preventDefault();
+    }
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('lostpointercapture', up);
+    el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+  bindBtn('bLeft', 'left');
+  bindBtn('bRight', 'right');
+  bindBtn('bJump', 'jump');
+  bindBtn('bGrab', 'grab');
+
+  // start / restart on tap
+  function pointerStart(e) {
+    if (won) { restart(); return; }
+    if (ending) { restart(); return; }
+    if (!started) started = 1;
+  }
+  cv.addEventListener('pointerdown', pointerStart);
+  document.getElementById('pad').addEventListener('pointerdown', function (e) {
+    if (e.target.id === 'pad' || e.target.id === 'wrap') pointerStart(e);
+  });
+
+  // ------------------------------------------------------------------ physics
+  function overlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function solidList() {
+    var list = room.solids.slice();
+    for (var i = 0; i < gates.length; i++) {
+      var g = gates[i];
+      if (g.open < 0.86) list.push({ x: g.x, y: g.y, w: g.w, h: g.h });
+    }
+    return list;
+  }
+
+  function moveCrate(c, dx, dy, solids) {
+    // horizontal
+    if (dx) {
+      c.x += dx;
+      for (var i = 0; i < solids.length; i++) {
+        var s = solids[i];
+        if (overlap(c, s)) {
+          if (dx > 0) c.x = s.x - c.w;
+          else c.x = s.x + s.w;
+        }
+      }
+      for (var j = 0; j < crates.length; j++) {
+        var o = crates[j];
+        if (o === c) continue;
+        if (overlap(c, o)) {
+          if (dx > 0) c.x = o.x - c.w;
+          else c.x = o.x + o.w;
+        }
+      }
+    }
+    if (dy) {
+      c.y += dy;
+      var landed = false;
+      for (var k = 0; k < solids.length; k++) {
+        var s2 = solids[k];
+        if (overlap(c, s2)) {
+          if (dy > 0) { c.y = s2.y - c.h; landed = true; }
+          else c.y = s2.y + s2.h;
+        }
+      }
+      for (var m = 0; m < crates.length; m++) {
+        var o2 = crates[m];
+        if (o2 === c) continue;
+        if (overlap(c, o2)) {
+          if (dy > 0) { c.y = o2.y - c.h; landed = true; }
+          else c.y = o2.y + o2.h;
+        }
+      }
+      if (landed) c.vy = 0;
+    }
+  }
+
+  function updateCrates(dt, solids) {
+    for (var i = 0; i < crates.length; i++) {
+      var c = crates[i];
+      c.vy = Math.min(c.vy + G * dt, MAX_FALL);
+      moveCrate(c, 0, c.vy * dt, solids);
+    }
+  }
+
+  function playerCrateSides() {
+    // crates the player can push / collide with horizontally
+    var out = [];
+    var feet = player.y + PH;
+    for (var i = 0; i < crates.length; i++) {
+      var c = crates[i];
+      // while falling onto a crate's top edge, let the vertical pass land us
+      if (feet > c.y && feet < c.y + 9 && player.vy > 0) continue;
+      if (feet > c.y + 1 && player.y < c.y + c.h - 1) out.push(c);
+    }
+    return out;
+  }
+
+  function updatePlayer(dt, solids) {
+    var dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    var target = dir * SPEED;
+    var a = (player.onGround ? ACC : AIR_ACC) * dt;
+    if (player.vx < target) player.vx = Math.min(target, player.vx + a);
+    else if (player.vx > target) player.vx = Math.max(target, player.vx - a);
+    if (dir !== 0) player.face = dir;
+
+    // jump
+    player.coyote = player.onGround ? 0.1 : Math.max(0, player.coyote - dt);
+    player.jumpBuf = Math.max(0, player.jumpBuf - dt);
+    if (jumpEdge) player.jumpBuf = 0.12;
+    if (player.jumpBuf > 0 && player.coyote > 0) {
+      player.vy = -JUMP_V;
+      player.onGround = false;
+      player.coyote = 0;
+      player.jumpBuf = 0;
+    }
+
+    player.vy = Math.min(player.vy + G * dt, MAX_FALL);
+
+    // ---- horizontal
+    var dx = player.vx * dt;
+    player.prevBottom = player.y + PH;
+    player.x += dx;
+    var sides = playerCrateSides();
+    var all = solids.concat(sides);
+    for (var i = 0; i < all.length; i++) {
+      var s = all[i];
+      if (!overlap(player, s)) continue;
+      var isCrate = sides.indexOf(s) !== -1;
+      if (isCrate && player.onGround && dir !== 0 && (dx > 0) === (dir > 0)) {
+        var want = (dx > 0 ? 1 : -1) * Math.min(Math.abs(dx), PUSH_SPEED * dt);
+        var before = s.x;
+        moveCrate(s, want, 0, solids);
+        var moved = s.x - before;
+        if (Math.abs(moved) < Math.abs(want) - 0.001) {
+          // blocked: stop the player at the crate face
+          if (dx > 0) player.x = s.x - PW;
+          else player.x = s.x + s.w;
+          player.vx = 0;
+        } else {
+          if (overlap(player, s)) {
+            if (dx > 0) player.x = s.x - PW;
+            else player.x = s.x + s.w;
+          }
+          // keep pushing at the crate's speed instead of stalling the walk cycle
+          player.vx = (dx > 0 ? 1 : -1) * PUSH_SPEED;
+        }
+      } else {
+        if (dx > 0) player.x = s.x - PW;
+        else if (dx < 0) player.x = s.x + s.w;
+        player.vx = 0;
+      }
+    }
+
+    // ---- vertical
+    var dy = player.vy * dt;
+    var prevY = player.y;
+    player.y += dy;
+    player.onGround = false;
+    var vlist = solids.concat(crates);
+    for (var k = 0; k < vlist.length; k++) {
+      var v = vlist[k];
+      if (!overlap(player, v)) continue;
+      if (dy > 0 && prevY + PH <= v.y + 0.6) {
+        player.y = v.y - PH;
+        player.vy = 0;
+        player.onGround = true;
+      } else if (dy < 0 && prevY >= v.y + v.h - 0.6) {
+        player.y = v.y + v.h;
+        player.vy = 0;
+      } else {
+        // already inside: push out along the smallest overlap
+        var oR = (v.x + v.w) - player.x;
+        var oL = (player.x + PW) - v.x;
+        var oD = (v.y + v.h) - player.y;
+        var oU = (player.y + PH) - v.y;
+        var m = Math.min(oR, oL, oD, oU);
+        if (m === oU) { player.y = v.y - PH; player.vy = 0; player.onGround = true; }
+        else if (m === oD) { player.y = v.y + v.h; player.vy = 0; }
+        else if (m === oR) { player.x = v.x + v.w; player.vx = 0; }
+        else { player.x = v.x - PW; player.vx = 0; }
+      }
+    }
+
+    if (player.x < 0) { player.x = 0; player.vx = 0; }
+    if (player.x + PW > ROOM_W) { player.x = ROOM_W - PW; player.vx = 0; }
+    if (player.y > ROOM_H + 80) kill();
+  }
+
+  function pistonRect(p) {
+    var t = ((time * 1000 + p.phase) % p.period) / p.period;
+    var y = p.upY;
+    if (t < 0.66) y = p.upY;
+    else if (t < 0.73) { var a = (t - 0.66) / 0.07; y = p.upY + (p.downY - p.upY) * (a * a); }
+    else if (t < 0.86) y = p.downY;
+    else { var b = (t - 0.86) / 0.14; y = p.downY + (p.upY - p.downY) * (1 - (1 - b) * (1 - b)); }
+    return { x: p.x, y: y, w: p.w, h: p.h };
+  }
+
+  function kill() {
+    if (dead) return;
+    dead = 1; deadT = 0; deaths++; roomDeaths++;
+    player.vx = 0; player.vy = 0;
+  }
+
+  function respawnPlayer() {
+    // reset boxes, keep gate/lever state, keep checkpoints
+    for (var i = 0; i < crates.length; i++) {
+      crates[i].x = crates[i].ox; crates[i].y = crates[i].oy; crates[i].vy = 0;
+    }
+    player.x = respawn.x; player.y = respawn.y;
+    player.vx = 0; player.vy = 0; player.onGround = false; player.face = 1;
+    dead = 0; deadT = 0;
+    camX = clampCam(player.x + PW / 2 - viewW / 2);
+    camTargetX = camX;
+  }
+
+  function update(dt) {
+    time += dt;
+    if (ended()) return;
+    if (transitioning) {
+      transT += dt;
+      if (transT >= 0.85) {
+        transitioning = 0; transT = 0;
+        if (roomIdx + 1 >= ROOMS.length) { ending = true; endT = 0; }
+        else loadRoom(roomIdx + 1);
+      }
+      return;
+    }
+    if (ending) { endT += dt; if (endT > 2.6 && !won) won = true; return; }
+
+    if (dead) {
+      deadT += dt;
+      if (deadT > 0.55) respawnPlayer();
+      jumpEdge = false; grabEdge = false;
+      return;
+    }
+
+    var solids = solidList();
+    updateCrates(dt, solids);
+    updatePlayer(dt, solids);
+
+    // hazards
+    var pr = { x: player.x + 3, y: player.y + 3, w: PW - 6, h: PH - 4 };
+    for (var i = 0; i < room.spikes.length; i++) {
+      if (overlap(pr, room.spikes[i])) kill();
+    }
+    for (var j = 0; j < pistons.length; j++) {
+      if (overlap(pr, pistonRect(pistons[j]))) kill();
+    }
+
+    // levers
+    for (var k = 0; k < levers.length; k++) {
+      var lv = levers[k];
+      var near = overlap({ x: player.x - 16, y: player.y - 16, w: PW + 32, h: PH + 32 }, lv);
+      lv.glow = near ? Math.min(1, lv.glow + dt * 6) : Math.max(0, lv.glow - dt * 6);
+      if (near && grabEdge && !lv.on) {
+        lv.on = true;
+        var g = gates[lv.gate];
+        if (g) g.openT = 0.001;
+      }
+    }
+    for (var g2 = 0; g2 < gates.length; g2++) {
+      var gg = gates[g2];
+      if (gg.openT > 0 && gg.open < 1) gg.open = Math.min(1, gg.open + dt / 0.7);
+    }
+
+    // checkpoints
+    for (var c2 = 0; c2 < checkpoints.length; c2++) {
+      var cp = checkpoints[c2];
+      if (!cp.lit && overlap(player, cp)) {
+        cp.lit = true;
+        respawn = { x: cp.x - 6, y: cp.y + cp.h - PH };
+      }
+    }
+
+    // exit
+    if (overlap(player, room.exit)) {
+      transitioning = 1; transT = 0;
+      player.vx = 0;
+    }
+
+    jumpEdge = false; grabEdge = false;
+
+    // camera
+    camTargetX = clampCam(player.x + PW / 2 - viewW / 2);
+    camX += (camTargetX - camX) * Math.min(1, dt * 6.5);
+  }
+
+  function ended() { return won; }
+
+  function restart() {
+    ending = false; won = false; endT = 0; transitioning = 0; transT = 0;
+    deaths = 0;
+    loadRoom(0);
+  }
+
+  // ------------------------------------------------------------------ render
+  var camY = 0;
+
+  function w2s(x) { return x * scale; }
+
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.drawImage(bgCanvas, 0, 0);
+
+    if (viewW >= ROOM_W) camY = (ROOM_H - viewH) / 2;
+    else camY = (ROOM_H - viewH) / 2;
+    camY = (ROOM_H - viewH) / 2;
+
+    ctx.save();
+    ctx.translate(-camX * scale, -camY * scale);
+    ctx.scale(scale, scale);
+
+    drawFar();
+    drawRoom();
+    drawPlayer();
+    drawLights();
+
+    ctx.restore();
+
+    drawFogAndVignette();
+    drawOverlayText();
+  }
+
+  function drawFar() {
+    // parallax silhouette band behind the room
+    var p = camX * 0.25;
+    ctx.fillStyle = 'rgba(24,31,40,0.42)';
+    for (var i = 0; i < 14; i++) {
+      var bx = ((i * 137 - p) % 1400 + 1400) % 1400 - 200;
+      var bw = 60 + ((i * 53) % 90);
+      var bh = 120 + ((i * 97) % 190);
+      ctx.fillRect(bx, ROOM_H - bh - 10, bw, bh);
+    }
+    var p2 = camX * 0.45;
+    ctx.fillStyle = 'rgba(11,15,20,0.62)';
+    for (var j = 0; j < 16; j++) {
+      var cx2 = ((j * 91 - p2) % 1200 + 1200) % 1200 - 150;
+      var cw = 26 + ((j * 37) % 70);
+      var ch = 40 + ((j * 71) % 130);
+      ctx.fillRect(cx2, ROOM_H - ch, cw, ch);
+    }
+  }
+
+  function drawRoom() {
+    // platforms
+    for (var i = 0; i < room.solids.length; i++) {
+      var s = room.solids[i];
+      ctx.fillStyle = '#04060a';
+      ctx.fillRect(s.x, s.y, s.w, s.h);
+      ctx.fillStyle = 'rgba(186,208,232,0.22)';
+      ctx.fillRect(s.x, s.y, s.w, 2);
+      ctx.fillStyle = 'rgba(186,208,232,0.06)';
+      ctx.fillRect(s.x, s.y + 2, s.w, 1);
+    }
+
+    // spikes
+    for (var sp = 0; sp < room.spikes.length; sp++) {
+      var s2 = room.spikes[sp];
+      ctx.fillStyle = '#0a0d12';
+      var n = Math.max(1, Math.round(s2.w / 12));
+      var sw = s2.w / n;
+      for (var k = 0; k < n; k++) {
+        ctx.beginPath();
+        ctx.moveTo(s2.x + k * sw, s2.y + s2.h);
+        ctx.lineTo(s2.x + k * sw + sw / 2, s2.y - 6);
+        ctx.lineTo(s2.x + (k + 1) * sw, s2.y + s2.h);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(180,200,220,0.07)';
+      ctx.fillRect(s2.x, s2.y + s2.h - 2, s2.w, 2);
+    }
+
+    // gates
+    for (var gi = 0; gi < gates.length; gi++) {
+      var g = gates[gi];
+      var off = -g.h * g.open;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(g.x - 2, g.y - 2, g.w + 4, g.h + 4);
+      ctx.clip();
+      ctx.fillStyle = '#0a0d12';
+      ctx.fillRect(g.x, g.y + off, g.w, g.h);
+      ctx.fillStyle = 'rgba(160,182,205,0.10)';
+      for (var b = 6; b < g.h; b += 14) ctx.fillRect(g.x + 2, g.y + off + b, g.w - 4, 3);
+      ctx.restore();
+    }
+
+    // levers
+    for (var li = 0; li < levers.length; li++) {
+      var lv = levers[li];
+      ctx.fillStyle = '#0a0d12';
+      ctx.fillRect(lv.x - 3, lv.y + lv.h - 8, lv.w + 6, 8);
+      var ang = lv.on ? -0.7 : 0.7;
+      ctx.save();
+      ctx.translate(lv.x + lv.w / 2, lv.y + lv.h - 8);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#0d1116';
+      ctx.fillRect(-2.5, -lv.h + 8, 5, lv.h - 8);
+      ctx.beginPath();
+      ctx.arc(0, -lv.h + 8, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      if (lv.glow > 0.01) {
+        var rg = ctx.createRadialGradient(lv.x + lv.w / 2, lv.y + 12, 0, lv.x + lv.w / 2, lv.y + 12, 42);
+        rg.addColorStop(0, 'rgba(210,228,245,' + (0.20 * lv.glow) + ')');
+        rg.addColorStop(1, 'rgba(210,228,245,0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath(); ctx.arc(lv.x + lv.w / 2, lv.y + 12, 42, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // pistons
+    for (var pi = 0; pi < pistons.length; pi++) {
+      var pr2 = pistonRect(pistons[pi]);
+      ctx.fillStyle = '#0b0e13';
+      ctx.fillRect(pr2.x, pr2.y, pr2.w, pr2.h);
+      ctx.fillStyle = 'rgba(170,192,214,0.10)';
+      ctx.fillRect(pr2.x, pr2.y + pr2.h - 4, pr2.w, 3);
+      // rods
+      ctx.fillStyle = 'rgba(120,140,160,0.14)';
+      ctx.fillRect(pr2.x + pr2.w / 2 - 5, 0, 10, pr2.y);
+    }
+
+    // checkpoints
+    for (var ci = 0; ci < checkpoints.length; ci++) {
+      var cp = checkpoints[ci];
+      ctx.fillStyle = '#0a0d12';
+      ctx.fillRect(cp.x + cp.w / 2 - 2, cp.y + 10, 4, cp.h - 10);
+      var on = cp.lit;
+      var cr = on ? 8 : 6;
+      ctx.beginPath();
+      ctx.arc(cp.x + cp.w / 2, cp.y + 8, cr, 0, Math.PI * 2);
+      ctx.fillStyle = on ? 'rgba(226,236,248,0.95)' : 'rgba(150,170,190,0.35)';
+      ctx.fill();
+      if (on) {
+        var cg = ctx.createRadialGradient(cp.x + cp.w / 2, cp.y + 8, 0, cp.x + cp.w / 2, cp.y + 8, 70);
+        cg.addColorStop(0, 'rgba(220,235,250,0.22)');
+        cg.addColorStop(1, 'rgba(220,235,250,0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath(); ctx.arc(cp.x + cp.w / 2, cp.y + 8, 70, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // crates
+    for (var cr2 = 0; cr2 < crates.length; cr2++) {
+      var c = crates[cr2];
+      ctx.fillStyle = '#04060a';
+      ctx.fillRect(c.x, c.y, c.w, c.h);
+      ctx.strokeStyle = 'rgba(170,196,222,0.26)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(c.x + 0.75, c.y + 0.75, c.w - 1.5, c.h - 1.5);
+      ctx.strokeStyle = 'rgba(150,172,196,0.07)';
+      ctx.beginPath();
+      ctx.moveTo(c.x + 5, c.y + 5); ctx.lineTo(c.x + c.w - 5, c.y + c.h - 5);
+      ctx.moveTo(c.x + c.w - 5, c.y + 5); ctx.lineTo(c.x + 5, c.y + c.h - 5);
+      ctx.stroke();
+    }
+
+    // exit doorway
+    var ex = room.exit;
+    ctx.fillStyle = 'rgba(230,240,252,0.055)';
+    ctx.fillRect(ex.x, ex.y, ex.w, ex.h);
+    ctx.fillStyle = 'rgba(200,220,240,0.10)';
+    ctx.fillRect(ex.x, ex.y, 2, ex.h);
+  }
+
+  function drawPlayer() {
+    if (dead && deadT > 0.12) return;
+    var px = player.x, py = player.y;
+    var bob = player.onGround ? Math.sin(time * 12) * Math.abs(player.vx) / SPEED * 1.2 : 0;
+    var headR = 6.5;
+    var bodyH = PH - headR * 2 + 2;
+
+    ctx.save();
+    // soft body light so the silhouette reads against the dark
+    var pg = ctx.createRadialGradient(px + PW / 2, py + PH * 0.45, 0, px + PW / 2, py + PH * 0.45, 52);
+    pg.addColorStop(0, 'rgba(190,212,235,0.18)');
+    pg.addColorStop(1, 'rgba(190,212,235,0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath(); ctx.arc(px + PW / 2, py + PH * 0.45, 52, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = '#010204';
+    // legs / body
+    roundRect(px + 2, py + headR * 1.7 + bob, PW - 4, PH - headR * 1.7 - bob, 4);
+    ctx.fill();
+    // head
+    ctx.beginPath();
+    ctx.arc(px + PW / 2 + player.face * 0.8, py + headR, headR, 0, Math.PI * 2);
+    ctx.fill();
+    // rim light
+    ctx.strokeStyle = 'rgba(190,214,240,0.34)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(px + PW / 2 + player.face * 0.8, py + headR, headR - 0.4, Math.PI * 0.55, Math.PI * 1.75);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function drawLights() {
+    // exit glow
+    var ex = room.exit;
+    var cx = ex.x + ex.w / 2, cy = ex.y + ex.h / 2;
+    var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 90);
+    g.addColorStop(0, 'rgba(226,238,252,0.16)');
+    g.addColorStop(0.5, 'rgba(210,228,248,0.05)');
+    g.addColorStop(1, 'rgba(210,228,248,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, 90, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawFogAndVignette() {
+    ctx.save();
+    // low mist
+    var mg = ctx.createLinearGradient(0, cssH * 0.55, 0, cssH);
+    mg.addColorStop(0, 'rgba(130,152,176,0)');
+    mg.addColorStop(0.55, 'rgba(126,148,172,0.05)');
+    mg.addColorStop(1, 'rgba(110,132,158,0.09)');
+    ctx.fillStyle = mg;
+    ctx.fillRect(0, cssH * 0.55, cssW, cssH * 0.45);
+
+    // drifting fog band
+    var t = time * 0.03;
+    var fg = ctx.createLinearGradient(cssW * (0.1 + Math.sin(t) * 0.05), 0, cssW * (0.9 + Math.cos(t * 0.8) * 0.05), 0);
+    fg.addColorStop(0, 'rgba(160,180,200,0)');
+    fg.addColorStop(0.5, 'rgba(160,180,200,0.045)');
+    fg.addColorStop(1, 'rgba(160,180,200,0)');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    if (vignette) ctx.drawImage(vignette, 0, 0, cssW, cssH);
+
+    // grain
+    ctx.globalAlpha = 0.035;
+    var ox = Math.random() * 128, oy = Math.random() * 128;
+    ctx.translate(-ox, -oy);
+    ctx.fillStyle = ctx.createPattern(grain, 'repeat');
+    ctx.fillRect(0, 0, cssW + 128, cssH + 128);
+    ctx.restore();
+
+    // fade for death / transitions / ending
+    var a = 0;
+    if (transitioning) a = Math.min(1, transT / 0.45) * 0.85;
+    if (dead) a = Math.min(1, deadT / 0.35) * 0.9;
+    if (ending) a = Math.min(1, endT / 1.1);
+    if (a > 0) {
+      ctx.fillStyle = 'rgba(2,3,5,' + a + ')';
+      ctx.fillRect(0, 0, cssW, cssH);
+    }
+  }
+
+  var titleShown = 0;
+  function drawOverlayText() {
+    // opening title, fades out on its own
+    if (time < 3.2 && !ending && !won && roomIdx === 0 && !transitioning) {
+      var a = time < 0.6 ? time / 0.6 : (time > 2.2 ? Math.max(0, 1 - (time - 2.2) / 1.0) : 1);
+      ctx.save();
+      ctx.globalAlpha = a * 0.85;
+      ctx.fillStyle = '#d7e2ee';
+      ctx.font = '300 ' + Math.round(Math.min(cssW, cssH) * 0.085) + 'px "Segoe UI", Tahoma, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('الظل', cssW / 2, cssH * 0.22);
+      ctx.restore();
+    }
+    if (won) {
+      var a2 = Math.min(1, (endT - 2.6) / 0.8);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, a2);
+      ctx.fillStyle = '#e6eef8';
+      ctx.font = '300 ' + Math.round(Math.min(cssW, cssH) * 0.075) + 'px "Segoe UI", Tahoma, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('النهاية', cssW / 2, cssH * 0.44);
+      ctx.globalAlpha = Math.max(0, a2) * 0.5;
+      ctx.font = '300 ' + Math.round(Math.min(cssW, cssH) * 0.033) + 'px "Segoe UI", Tahoma, sans-serif';
+      ctx.fillText('اضغط في أي مكان لتعيد اللعب', cssW / 2, cssH * 0.54);
+      ctx.restore();
+    }
+  }
+
+  // ------------------------------------------------------------------- loop
+  var last = 0, acc = 0;
+  function frame(ts) {
+    if (!last) last = ts;
+    var dt = Math.min(0.05, (ts - last) / 1000);
+    last = ts;
+    acc += dt;
+    var guard = 0;
+    while (acc >= STEP && guard < 8) {
+      update(STEP);
+      acc -= STEP;
+      guard++;
+    }
+    if (guard >= 8) acc = 0;
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener('resize', function () { resize(); });
+  window.addEventListener('orientationchange', function () { setTimeout(resize, 120); });
+
+  resize();
+  loadRoom(0);
+  requestAnimationFrame(frame);
+
+})();
+</script>
+</body>
+</html>
